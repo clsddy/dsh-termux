@@ -385,60 +385,49 @@ compat_done() {
 # 在所有ROM上都可用）
 # 幂等：已修补则跳过
 patch_link_rename() {
-  local f patched=0
+  local f="$D/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js"
 
-  f="$D/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js"
-  if [ -f "$f" ]; then
-    if grep -q "await rename(tmp, finalPath)" "$f"; then
-      patched=1
-    elif grep -q "await link(tmp, finalPath)" "$f"; then
-      python3 - "$f" <<'PY'
+  # session materialize：link() -> rename()（rename 同目录原子，且所有 ROM 都可用）
+  # 注意：attachment 的对象/别名发布不在这里——它由 5.9 的 android-compat 层以
+  # EACCES 门控 + no-clobber 语义处理。本函数早期版本的 attachment 分支锚点是
+  # `link(temporary, target)`，在 0.2.2-rc.5 上必然不命中（原文是 staged.path），
+  # 已迁出并修正，避免"session 命中就把漏补静默掉"。
+  if [ ! -f "$f" ]; then
+    fail "未找到 $f"
+    echo "   请确认 dsh 已安装完成后再重跑本脚本。"
+    exit 1
+  fi
+  if grep -q "await rename(tmp, finalPath)" "$f"; then
+    ok "session materialize 已是 rename（幂等跳过）"
+    return 0
+  fi
+  if ! grep -q "await link(tmp, finalPath)" "$f"; then
+    fail "session materialize 锚点未命中：await link(tmp, finalPath)"
+    echo "   上游结构可能已变化：请用干净 tarball 重新核对锚点并更新 install.sh。"
+    echo "   若上游已自行修复，可设 DSH_TERMUX_ALLOW_MISS=1 重跑（显式 SKIP）。"
+    if [ "${DSH_TERMUX_ALLOW_MISS:-0}" = "1" ]; then
+      warn "已按 DSH_TERMUX_ALLOW_MISS=1 跳过 session materialize"
+      return 0
+    fi
+    exit 1
+  fi
+
+  compat_backup "$f"
+  python3 - "$f" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p).read()
-s = s.replace(
-    'import { link, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, stat, truncate } from "node:fs/promises";',
-    'import { link, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, truncate } from "node:fs/promises";',
-)
-s = s.replace("await link(tmp, finalPath);", "await rename(tmp, finalPath);")
+old = "await link(tmp, finalPath);"
+if old not in s:
+    sys.exit("anchor: materialize link")
+s = s.replace(old, "await rename(tmp, finalPath);", 1)
 open(p, "w").write(s)
 PY
-      ok "已修补 $f（link -> rename）"
-      patched=1
-    fi
+  if ! grep -q "await rename(tmp, finalPath)" "$f"; then
+    fail "session materialize 替换后断言失败"
+    exit 1
   fi
-
-  f="$D/node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js"
-  if [ -f "$f" ]; then
-    if grep -q "await rename(temporary, target)" "$f"; then
-      patched=1
-    elif grep -q "await link(temporary, target)" "$f"; then
-      python3 - "$f" <<'PY'
-import sys
-p = sys.argv[1]
-s = open(p).read()
-s = s.replace(
-    'import { chmod, link, mkdir, open, readFile, unlink } from "node:fs/promises";',
-    'import { chmod, link, mkdir, open, readFile, rename, unlink } from "node:fs/promises";',
-)
-s = s.replace("await link(temporary, target);", "await rename(temporary, target);")
-# rename后staging文件已不存在，必须容忍unlink的ENOENT（仅修改saveImageFile内）
-old = "await unlink(temporary);"
-new = ('await unlink(temporary).catch((cleanupError) => {\n'
-       '\t\t\tif (!(cleanupError instanceof Error && "code" in cleanupError && cleanupError.code === "ENOENT")) throw cleanupError;\n'
-       '\t\t});')
-idx = s.find(old)
-if idx != -1:
-    s = s[:idx] + new + s[idx + len(old):]
-open(p, "w").write(s)
-PY
-      ok "已修补 $f（link -> rename）"
-      patched=1
-    fi
-  fi
-
-  [ "$patched" -eq 0 ] && warn "link() 补丁未命中（包结构可能已变化，遇到 EACCES link 报错请发 issue）"
-  return 0
+  ok "已修补 session materialize（link -> rename，已备份 $f.orig.bak）"
 }
 patch_link_rename
 
