@@ -210,8 +210,8 @@ else
   warn "环境为最新状态～(=･ω･=)～已跳过pkg update/upgrade"
 fi
 
-log 2 9 "安装基础工具与编译工具链: git curl cmake clang make python binutils pkg-config libandroid-spawn termux-tools"
-run_monitored "安装编译工具链" pkg install -y git curl cmake clang make python binutils pkg-config libandroid-spawn termux-tools
+log 2 9 "安装基础工具与编译工具链: git curl cmake clang make python binutils pkg-config libandroid-spawn termux-tools ripgrep"
+run_monitored "安装编译工具链" pkg install -y git curl cmake clang make python binutils pkg-config libandroid-spawn termux-tools ripgrep
 
 echo "2. Node.js>=22.12（dsh依赖commander15的硬性要求）(˶ᵔ ᵕ ᵔ˶)"
 if ! command -v node >/dev/null 2>&1; then
@@ -346,6 +346,38 @@ ok "dsh 命令已就位: $(command -v dsh)"
 D="$PREFIX/lib/node_modules/@deepseek-ai/dsh"
 [ -d "$D" ] || { echo "错误: 安装完成后未找到 $D"; exit 1; }
 
+# ==== android-compat layer (fork-local) ================================== #
+# 本区段的所有补丁只为 Android/Termux 的 untrusted_app 限制服务：
+#   1) AOSP sepolicy neverallow all_untrusted_apps file_type:file link 禁止 link(2)
+#   2) /data/data 等祖先目录只可穿越，open()+fsync 报 EACCES
+#   3) @vscode/ripgrep 没有 android-<arch> 预编译包，PATH 里的 rg 永远不被找到
+# 所有回退都以 EACCES 为门，桌面平台行为不变；上游修好后可整块删除本区段。
+# 标记均为 [a-z0-9-]+，供 check-install.py / doctor 审计与退役。
+COMPAT_PATCHED=0
+COMPAT_MISSED=0
+
+compat_backup() {
+  local f="$1"
+  [ -f "$f.orig.bak" ] || cp -p "$f" "$f.orig.bak"
+}
+
+compat_fail() {
+  fail "补丁未命中：$1"
+  echo "   上游结构可能已变化：请用干净 npm tarball 重新核对锚点并更新 install.sh。"
+  echo "   若上游已自行修复、锚点因此消失，可设 DSH_TERMUX_ALLOW_MISS=1 重跑（显式 SKIP，不静默）。"
+  COMPAT_MISSED=$((COMPAT_MISSED + 1))
+}
+
+compat_done() {
+  if grep -q "$2" "$1"; then
+    ok "已修补 $3"
+    COMPAT_PATCHED=$((COMPAT_PATCHED + 1))
+  else
+    compat_fail "$3（替换后标记仍未出现）"
+  fi
+}
+
+
 # ---- 5.5 link() > rename() 补丁（部分定制ROM全局禁用link()系统调用）---------
 # 症状：会话保存报EACCES: permission denied, link '...session.jsonl.zstd.tmp' >'...'
 # 方案来自upstream discussion #248：把dsh-session-persistence-jsonl与
@@ -353,60 +385,49 @@ D="$PREFIX/lib/node_modules/@deepseek-ai/dsh"
 # 在所有ROM上都可用）
 # 幂等：已修补则跳过
 patch_link_rename() {
-  local f patched=0
+  local f="$D/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js"
 
-  f="$D/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js"
-  if [ -f "$f" ]; then
-    if grep -q "await rename(tmp, finalPath)" "$f"; then
-      patched=1
-    elif grep -q "await link(tmp, finalPath)" "$f"; then
-      python3 - "$f" <<'PY'
+  # session materialize：link() -> rename()（rename 同目录原子，且所有 ROM 都可用）
+  # 注意：attachment 的对象/别名发布不在这里——它由 5.9 的 android-compat 层以
+  # EACCES 门控 + no-clobber 语义处理。本函数早期版本的 attachment 分支锚点是
+  # `link(temporary, target)`，在 0.2.2-rc.5 上必然不命中（原文是 staged.path），
+  # 已迁出并修正，避免"session 命中就把漏补静默掉"。
+  if [ ! -f "$f" ]; then
+    fail "未找到 $f"
+    echo "   请确认 dsh 已安装完成后再重跑本脚本。"
+    exit 1
+  fi
+  if grep -q "await rename(tmp, finalPath)" "$f"; then
+    ok "session materialize 已是 rename（幂等跳过）"
+    return 0
+  fi
+  if ! grep -q "await link(tmp, finalPath)" "$f"; then
+    fail "session materialize 锚点未命中：await link(tmp, finalPath)"
+    echo "   上游结构可能已变化：请用干净 tarball 重新核对锚点并更新 install.sh。"
+    echo "   若上游已自行修复，可设 DSH_TERMUX_ALLOW_MISS=1 重跑（显式 SKIP）。"
+    if [ "${DSH_TERMUX_ALLOW_MISS:-0}" = "1" ]; then
+      warn "已按 DSH_TERMUX_ALLOW_MISS=1 跳过 session materialize"
+      return 0
+    fi
+    exit 1
+  fi
+
+  compat_backup "$f"
+  python3 - "$f" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p).read()
-s = s.replace(
-    'import { link, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, stat, truncate } from "node:fs/promises";',
-    'import { link, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, truncate } from "node:fs/promises";',
-)
-s = s.replace("await link(tmp, finalPath);", "await rename(tmp, finalPath);")
+old = "await link(tmp, finalPath);"
+if old not in s:
+    sys.exit("anchor: materialize link")
+s = s.replace(old, "await rename(tmp, finalPath);", 1)
 open(p, "w").write(s)
 PY
-      ok "已修补 $f（link -> rename）"
-      patched=1
-    fi
+  if ! grep -q "await rename(tmp, finalPath)" "$f"; then
+    fail "session materialize 替换后断言失败"
+    exit 1
   fi
-
-  f="$D/node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js"
-  if [ -f "$f" ]; then
-    if grep -q "await rename(temporary, target)" "$f"; then
-      patched=1
-    elif grep -q "await link(temporary, target)" "$f"; then
-      python3 - "$f" <<'PY'
-import sys
-p = sys.argv[1]
-s = open(p).read()
-s = s.replace(
-    'import { chmod, link, mkdir, open, readFile, unlink } from "node:fs/promises";',
-    'import { chmod, link, mkdir, open, readFile, rename, unlink } from "node:fs/promises";',
-)
-s = s.replace("await link(temporary, target);", "await rename(temporary, target);")
-# rename后staging文件已不存在，必须容忍unlink的ENOENT（仅修改saveImageFile内）
-old = "await unlink(temporary);"
-new = ('await unlink(temporary).catch((cleanupError) => {\n'
-       '\t\t\tif (!(cleanupError instanceof Error && "code" in cleanupError && cleanupError.code === "ENOENT")) throw cleanupError;\n'
-       '\t\t});')
-idx = s.find(old)
-if idx != -1:
-    s = s[:idx] + new + s[idx + len(old):]
-open(p, "w").write(s)
-PY
-      ok "已修补 $f（link -> rename）"
-      patched=1
-    fi
-  fi
-
-  [ "$patched" -eq 0 ] && warn "link() 补丁未命中（包结构可能已变化，遇到 EACCES link 报错请发 issue）"
-  return 0
+  ok "已修补 session materialize（link -> rename，已备份 $f.orig.bak）"
 }
 patch_link_rename
 
@@ -554,6 +575,415 @@ PY
   done
 }
 patch_rename_import
+
+# ---- 5.9 android-compat patches（详见交接文档 §3.2）----------------------
+# 每个补丁：标记幂等守卫 → 改前 *.orig.bak 备份 → 精确 python 替换 → 断言命中
+COMPAT_LAYER_VERSION=1
+
+# ---- 5.9.1 attachment-local: 目录 fsync 只吞 EACCES ----------------------
+patch_attachment_fsync() {
+  local f="$D/node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js"
+  [ -f "$f" ] || { compat_fail "dsh-attachment-local 不存在"; return 0; }
+  if grep -q "android-eacces-fsync" "$f"; then
+    ok "attachment fsync 门控 已在位（幂等跳过）"
+    COMPAT_PATCHED=$((COMPAT_PATCHED + 1))
+    return 0
+  fi
+  compat_backup "$f"
+  if ! python3 - "$f" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = '\tconst handle = await open(path, constants.O_RDONLY);\n\ttry {\n\t\tawait handle.sync();'
+new = '''\tlet handle;
+\ttry {
+\t\thandle = await open(path, constants.O_RDONLY);
+\t} catch (error) {
+\t\t/* android-eacces-fsync: Android untrusted_app 只能穿越 /data/data 等祖先目录，
+\t\t   open()+fsync 必报 EACCES；这些目录项由系统负责且早已落盘，跳过即可。
+\t\t   EPERM 不吞：它可能来自真实的 SELinux/ACL 配置错误。 */
+\t\tif (error?.code === "EACCES") return;
+\t\tif (error?.code === "EPERM") console.warn("dsh-attachment-local: cannot fsync directory " + path + " (EPERM)", error);
+\t\tthrow error;
+\t}
+\ttry {
+\t\tawait handle.sync();'''
+if old not in s:
+    sys.exit("anchor: syncDirectory open()")
+s = s.replace(old, new, 1)
+open(p, "w").write(s)
+PY
+  then
+    compat_fail "attachment fsync 门控（锚点未找到）"
+    return 0
+  fi
+  compat_done "$f" "android-eacces-fsync" "attachment fsync 门控"
+}
+
+# ---- 5.9.2 attachment-local: 对象发布 link -> rename（仅 EACCES）----------
+patch_attachment_object_link() {
+  local f="$D/node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js"
+  [ -f "$f" ] || { compat_fail "dsh-attachment-local 不存在"; return 0; }
+  if grep -q "android-link-fallback" "$f"; then
+    ok "attachment 对象发布 已在位（幂等跳过）"
+    COMPAT_PATCHED=$((COMPAT_PATCHED + 1))
+    return 0
+  fi
+  compat_backup "$f"
+  if ! python3 - "$f" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = ('\t\ttry {\n'
+       '\t\t\tawait link(staged.path, target);\n'
+       '\t\t} catch (error) {\n'
+       '\t\t\t/* v8 ignore next -- Private same-filesystem directories make EEXIST the only recoverable link race. */\n'
+       '\t\t\tif (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;\n'
+       '\t\t\tif (await digestFile(target) !== staged.sha256) throw new AttachmentError("Stored attachment failed integrity verification.", "ATTACHMENT_CORRUPT");\n'
+       '\t\t}\n'
+       '\t\tawait unlink(staged.path);')
+new = ('\t\tlet stagedMoved = false;\n'
+       '\t\ttry {\n'
+       '\t\t\tawait link(staged.path, target);\n'
+       '\t\t} catch (error) {\n'
+       '\t\t\tconst code = error instanceof Error && "code" in error ? error.code : void 0;\n'
+       '\t\t\tif (code === "EEXIST") {\n'
+       '\t\t\t\tif (await digestFile(target) !== staged.sha256) throw new AttachmentError("Stored attachment failed integrity verification.", "ATTACHMENT_CORRUPT");\n'
+       '\t\t\t} else if (code === "EACCES") {\n'
+       '\t\t\t\t/* android-link-fallback: AOSP sepolicy 对全部 untrusted_app 禁止 link(2)，\n'
+       '\t\t\t\t   Android 上这里必然 EACCES。staging 与目标同在一个附件根下，用 rename\n'
+       '\t\t\t\t   原子发布，语义与 link 的 no-clobber 一致。只对 EACCES 回退。 */\n'
+       '\t\t\t\tawait rename(staged.path, target);\n'
+       '\t\t\t\tstagedMoved = true;\n'
+       '\t\t\t} else {\n'
+       '\t\t\t\tthrow error;\n'
+       '\t\t\t}\n'
+       '\t\t}\n'
+       '\t\tif (!stagedMoved) await unlink(staged.path);')
+if old not in s:
+    sys.exit("anchor: publishStagedObject link")
+s = s.replace(old, new, 1)
+open(p, "w").write(s)
+PY
+  then
+    compat_fail "attachment 对象发布（锚点未找到）"
+    return 0
+  fi
+  compat_done "$f" "android-link-fallback" "attachment 对象发布"
+}
+
+# ---- 5.9.3 attachment-local: 别名发布 软链优先/复制兜底 ------------------
+patch_attachment_alias_link() {
+  local f="$D/node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js"
+  [ -f "$f" ] || { compat_fail "dsh-attachment-local 不存在"; return 0; }
+  if grep -q "android-alias-symlink" "$f"; then
+    ok "attachment 别名发布 已在位（幂等跳过）"
+    COMPAT_PATCHED=$((COMPAT_PATCHED + 1))
+    return 0
+  fi
+  compat_backup "$f"
+  if ! python3 - "$f" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+
+def rep(s, old, new, label):
+    if old not in s:
+        sys.exit("anchor: " + label)
+    return s.replace(old, new, 1)
+
+s = rep(s,
+        'import { dirname, join, parse, resolve } from "node:path";',
+        'import { dirname, join, parse, relative, resolve } from "node:path";',
+        "path import")
+s = rep(s,
+        'import { chmod, link, mkdir, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";',
+        'import { chmod, copyFile, link, mkdir, open, readFile, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";',
+        "fs/promises import")
+s = rep(s,
+        ('\t\ttry {\n'
+         '\t\t\tawait link(source, target);\n'
+         '\t\t} catch (error) {\n'
+         '\t\t\t/* v8 ignore next -- Private same-filesystem directories make EEXIST the only recoverable link race. */\n'
+         '\t\t\tif (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;\n'
+         '\t\t\tif (await digestFile(target) !== sha256) throw new AttachmentError("Stored attachment failed integrity verification.", "ATTACHMENT_CORRUPT");\n'
+         '\t\t}'),
+        ('\t\ttry {\n'
+         '\t\t\tawait link(source, target);\n'
+         '\t\t} catch (error) {\n'
+         '\t\t\tconst code = error instanceof Error && "code" in error ? error.code : void 0;\n'
+         '\t\t\tif (code === "EEXIST") {\n'
+         '\t\t\t\tif (await digestFile(target) !== sha256) throw new AttachmentError("Stored attachment failed integrity verification.", "ATTACHMENT_CORRUPT");\n'
+         '\t\t\t} else if (code === "EACCES" || code === "EPERM" || code === "ENOSYS") {\n'
+         '\t\t\t\t/* android-alias-symlink: 别名是既有内容寻址对象的第二个名字，绝不能搬走或\n'
+         '\t\t\t\t   复制对象本体。link(2) 被禁时用相对软链保持“第二个名字”的语义且不多占空间；\n'
+         '\t\t\t\t   软链也不可用时才退回字节复制。EEXIST 仍然做摘要校验。 */\n'
+         '\t\t\t\tawait publishImmutableAliasFallback(source, target, sha256);\n'
+         '\t\t\t} else {\n'
+         '\t\t\t\tthrow error;\n'
+         '\t\t\t}\n'
+         '\t\t}'),
+        "alias link block")
+s = rep(s,
+        'async function stageImmutableObject(root, data, signal) {',
+        ('/**\n'
+         '* Fallback alias publication for filesystems/policies that forbid `link(2)`.\n'
+         '* Tries a relative symlink first (a second name, no extra bytes) and copies the\n'
+         '* object last (a second independent file) if symlinks are unavailable too.\n'
+         '* @param source - existing content-addressed object below the attachment root.\n'
+         '* @param target - new alias below the attachment root.\n'
+         '* @param sha256 - expected object digest for an existing-target race.\n'
+         '*/\n'
+         'async function publishImmutableAliasFallback(source, target, sha256) {\n'
+         '\ttry {\n'
+         '\t\t/* 相对软链：整体迁移 DSH_HOME 后别名依然有效。 */\n'
+         '\t\tawait symlink(relative(dirname(target), source), target);\n'
+         '\t\treturn;\n'
+         '\t} catch (error) {\n'
+         '\t\tconst code = error instanceof Error && "code" in error ? error.code : void 0;\n'
+         '\t\tif (code === "EEXIST") {\n'
+         '\t\t\tif (await digestFile(target) !== sha256) throw new AttachmentError("Stored attachment failed integrity verification.", "ATTACHMENT_CORRUPT");\n'
+         '\t\t\treturn;\n'
+         '\t\t}\n'
+         '\t\tif (code !== "EACCES" && code !== "EPERM" && code !== "ENOSYS" && code !== "ENOTSUP" && code !== "EOPNOTSUPP") throw error;\n'
+         '\t}\n'
+         '\t/* COPYFILE_EXCL 保留被替换的 link() 的 no-clobber 语义。 */\n'
+         '\tawait copyFile(source, target, constants.COPYFILE_EXCL);\n'
+         '}\n'
+         'async function stageImmutableObject(root, data, signal) {'),
+        "alias fallback helper")
+open(p, "w").write(s)
+PY
+  then
+    compat_fail "attachment 别名发布（锚点未找到）"
+    return 0
+  fi
+  compat_done "$f" "android-alias-symlink" "attachment 别名发布"
+}
+
+# ---- 5.9.4 fs-local: 新建文件保持 no-clobber，absent 时 rename -------------
+patch_fs_local_create() {
+  local f="$D/node_modules/@deepseek-ai/dsh-fs-local/lib/index.js"
+  [ -f "$f" ] || { compat_fail "dsh-fs-local 不存在"; return 0; }
+  if grep -q "android-fs-local-fallback" "$f"; then
+    ok "fs-local 新建文件 已在位（幂等跳过）"
+    COMPAT_PATCHED=$((COMPAT_PATCHED + 1))
+    return 0
+  fi
+  compat_backup "$f"
+  if ! python3 - "$f" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = ('\t\tif (options.createIfAbsent) try {\n'
+       '\t\t\tawait linkFile(tempPath, absolutePath);\n'
+       '\t\t} catch (error) {\n'
+       '\t\t\tawait throwGuardedCreateFailure(error, absolutePath, displayPath, inspectPublicationTarget);\n'
+       '\t\t}')
+new = ('\t\tif (options.createIfAbsent) try {\n'
+       '\t\t\tawait linkFile(tempPath, absolutePath);\n'
+       '\t\t} catch (error) {\n'
+       '\t\t\tif (error?.code !== "EACCES") {\n'
+       '\t\t\t\tawait throwGuardedCreateFailure(error, absolutePath, displayPath, inspectPublicationTarget);\n'
+       '\t\t\t} else {\n'
+       '\t\t\t\t/* android-fs-local-fallback: AOSP sepolicy 对全部 untrusted_app 禁止 link(2)，\n'
+       '\t\t\t\t   no-replace 原语在 Android 上必然 EACCES。先探测目标：存在则维持拒绝覆盖，\n'
+       '\t\t\t\t   只有不存在才用 rename 发布（staging 在同目录，原子且不会出现半文件）。 */\n'
+       '\t\t\t\tlet existing;\n'
+       '\t\t\t\ttry {\n'
+       '\t\t\t\t\texisting = await inspectPublicationTarget(absolutePath);\n'
+       '\t\t\t\t} catch (metadataError) {\n'
+       '\t\t\t\t\tif (!isENOENT(metadataError) && !isENOTDIR(metadataError)) throw metadataError;\n'
+       '\t\t\t\t}\n'
+       '\t\t\t\tif (existing !== void 0) await throwGuardedCreateFailure(error, absolutePath, displayPath, inspectPublicationTarget);\n'
+       '\t\t\t\telse await rename(tempPath, absolutePath);\n'
+       '\t\t\t}\n'
+       '\t\t}')
+if old not in s:
+    sys.exit("anchor: writeFileAtomic createIfAbsent")
+s = s.replace(old, new, 1)
+open(p, "w").write(s)
+PY
+  then
+    compat_fail "fs-local 新建文件（锚点未找到）"
+    return 0
+  fi
+  compat_done "$f" "android-fs-local-fallback" "fs-local 新建文件"
+}
+
+# ---- 5.9.5 session-persistence: current 指针保持 EEXIST 语义 --------------
+patch_session_current_link() {
+  local f="$D/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js"
+  [ -f "$f" ] || { compat_fail "dsh-session-persistence-jsonl 不存在"; return 0; }
+  if grep -q "android-session-current-fallback" "$f"; then
+    ok "session current 指针 已在位（幂等跳过）"
+    COMPAT_PATCHED=$((COMPAT_PATCHED + 1))
+    return 0
+  fi
+  compat_backup "$f"
+  if ! python3 - "$f" <<'PY'
+import re
+import sys
+p = sys.argv[1]
+s = open(p).read()
+
+def rep(s, old, new, label):
+    if old not in s:
+        sys.exit("anchor: " + label)
+    return s.replace(old, new, 1)
+
+# rename 必须可见：internals.fs 走默认实现时需要顶层 rename 已导入
+m = re.search(r'import \{([^}]*)\} from "node:fs/promises";', s)
+if not m:
+    sys.exit("anchor: node:fs/promises import")
+if not re.search(r'\brename\b', m.group(1)):
+    s = s.replace(m.group(0),
+                  'import {' + m.group(1).rstrip() + ', rename } from "node:fs/promises";', 1)
+
+s = rep(s,
+        '\tlink,\n\trm: (path) => rm(path, { force: true })',
+        '\tlink,\n\trename: (from, to) => rename(from, to),\n\trm: (path) => rm(path, { force: true })',
+        "defaultFileSystem rename")
+
+s = rep(s,
+        ('\ttry {\n'
+         '\t\tawait internals.fs.link(staged, currentPath);\n'
+         '\t} catch (error) {\n'
+         '\t\t/* v8 ignore else -- a non-collision filesystem error propagates unchanged. */\n'
+         '\t\tif (isEEXIST(error)) return false;\n'
+         '\t\t/* v8 ignore next -- the filesystem error is already complete. */\n'
+         '\t\tthrow error;\n'
+         '\t}'),
+        ('\ttry {\n'
+         '\t\tawait internals.fs.link(staged, currentPath);\n'
+         '\t} catch (error) {\n'
+         '\t\tif (error?.code === "EACCES") {\n'
+         '\t\t\t/* android-session-current-fallback: AOSP sepolicy 对全部 untrusted_app 禁止 link(2)，\n'
+         '\t\t\t   Android 上这里必然 EACCES。staged 与目标同目录，rename 可原子发布，但它会覆盖\n'
+         '\t\t\t   已存在的 current 指针而不是像 link 那样失败。先探测目标，存在则把冲突交回上层\n'
+         '\t\t\t   （由上层校验既有 generation），不覆盖。 */\n'
+         '\t\t\tlet exists = true;\n'
+         '\t\t\ttry {\n'
+         '\t\t\t\tawait internals.fs.lstat(currentPath);\n'
+         '\t\t\t} catch {\n'
+         '\t\t\t\texists = false;\n'
+         '\t\t\t}\n'
+         '\t\t\tif (exists) return false;\n'
+         '\t\t\tawait internals.fs.rename(staged, currentPath);\n'
+         '\t\t} else {\n'
+         '\t\t\t/* v8 ignore else -- a non-collision filesystem error propagates unchanged. */\n'
+         '\t\t\tif (isEEXIST(error)) return false;\n'
+         '\t\t\t/* v8 ignore next -- the filesystem error is already complete. */\n'
+         '\t\t\tthrow error;\n'
+         '\t\t}\n'
+         '\t}'),
+        "publishCurrentExclusive link")
+open(p, "w").write(s)
+PY
+  then
+    compat_fail "session current 指针（锚点未找到）"
+    return 0
+  fi
+  compat_done "$f" "android-session-current-fallback" "session current 指针"
+}
+
+# ---- 5.9.6 dsh-util-ripgrep: PATH 上的 rg 兜底 ---------------------------
+patch_rg_path_fallback() {
+  local f="$D/node_modules/@deepseek-ai/dsh-util-ripgrep/lib/index.js"
+  [ -f "$f" ] || { compat_fail "dsh-util-ripgrep 不存在"; return 0; }
+  if grep -q "android-rg-path-fallback" "$f"; then
+    ok "ripgrep PATH 兜底 已在位（幂等跳过）"
+    COMPAT_PATCHED=$((COMPAT_PATCHED + 1))
+    return 0
+  fi
+  compat_backup "$f"
+  if ! python3 - "$f" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+
+def rep(s, old, new, label):
+    if old not in s:
+        sys.exit("anchor: " + label)
+    return s.replace(old, new, 1)
+
+s = rep(s,
+        'import { existsSync } from "node:fs";',
+        'import { accessSync, constants, existsSync } from "node:fs";',
+        "node:fs import")
+s = rep(s,
+        '* this call, not package loading. No system executable or remote fallback is used.',
+        '* this call, not package loading. A platform without a packaged build falls back to `rg` on PATH.',
+        "resolveRgPath JSDoc")
+s = rep(s,
+        ('\t\tconst dependency = (await import("@vscode/ripgrep")).rgPath;\n'
+         '\t\treturn process.versions.electron === void 0 ? dependency : dependency.replace(/\\.asar(?=[\\\\/])/u, ".asar.unpacked");'),
+        ('\t\tlet packagedFailure;\n'
+         '\t\ttry {\n'
+         '\t\t\tconst dependency = (await import("@vscode/ripgrep")).rgPath;\n'
+         '\t\t\treturn process.versions.electron === void 0 ? dependency : dependency.replace(/\\.asar(?=[\\\\/])/u, ".asar.unpacked");\n'
+         '\t\t} catch (error) {\n'
+         '\t\t\t/* android-rg-path-fallback: @vscode/ripgrep 没有 android-<arch> 包，解析必然失败；\n'
+         '\t\t\t   改用 PATH 上的 rg（Termux 用 pkg install ripgrep 安装）。 */\n'
+         '\t\t\tpackagedFailure = error;\n'
+         '\t\t}\n'
+         '\t\tconst fromPath = rgOnPath();\n'
+         '\t\tif (fromPath !== void 0) return fromPath;\n'
+         '\t\tthrow packagedFailure;'),
+        "resolveRgPath body")
+s = rep(s,
+        '/**\n* Start packaged ripgrep with explicit subprocess settings.',
+        ('/**\n'
+         '* Find an executable `rg` on `PATH`, the last-resort provider for platforms\n'
+         '* without a packaged ripgrep build (Android/Termux: `pkg install ripgrep`).\n'
+         '* @returns the first executable `rg` on `PATH`, or undefined when none is runnable.\n'
+         '*/\n'
+         'function rgOnPath() {\n'
+         '\tconst delimiter = process.platform === "win32" ? ";" : ":";\n'
+         '\tconst names = process.platform === "win32" ? ["rg.exe", "rg"] : ["rg"];\n'
+         '\tfor (const directory of (process.env.PATH ?? "").split(delimiter)) {\n'
+         '\t\tif (directory === "") continue;\n'
+         '\t\tfor (const name of names) {\n'
+         '\t\t\tconst candidate = join(directory, name);\n'
+         '\t\t\ttry {\n'
+         '\t\t\t\tif (!existsSync(candidate)) continue;\n'
+         '\t\t\t\taccessSync(candidate, constants.X_OK);\n'
+         '\t\t\t\treturn candidate;\n'
+         '\t\t\t} catch {}\n'
+         '\t\t}\n'
+         '\t}\n'
+         '\treturn void 0;\n'
+         '}\n'
+         '/**\n* Start packaged ripgrep with explicit subprocess settings.'),
+        "rgOnPath helper")
+open(p, "w").write(s)
+PY
+  then
+    compat_fail "ripgrep PATH 兜底（锚点未找到）"
+    return 0
+  fi
+  compat_done "$f" "android-rg-path-fallback" "ripgrep PATH 兜底"
+}
+
+patch_attachment_fsync
+patch_attachment_object_link
+patch_attachment_alias_link
+patch_fs_local_create
+patch_session_current_link
+patch_rg_path_fallback
+
+if [ "$COMPAT_MISSED" -gt 0 ]; then
+  if [ "${DSH_TERMUX_ALLOW_MISS:-0}" = "1" ]; then
+    warn "android-compat v$COMPAT_LAYER_VERSION：$COMPAT_MISSED 处未命中，已按 DSH_TERMUX_ALLOW_MISS=1 跳过（SKIP）"
+  else
+    fail "android-compat v$COMPAT_LAYER_VERSION：$COMPAT_MISSED 处补丁未命中，安装中止（fail-closed）"
+    echo "   这不是静默降级：请按上面的提示核对锚点后重跑，或显式 DSH_TERMUX_ALLOW_MISS=1 跳过。"
+    exit 1
+  fi
+else
+  ok "android-compat 层 v$COMPAT_LAYER_VERSION：$COMPAT_PATCHED 处补丁全部到位"
+fi
+
 echo "Ciallo～ (∠・ω< )⌒★"
 echo "6. sharp WebAssembly兜底"
 SHARP_VER="$(python3 -c "import json;print(json.load(open('$D/node_modules/sharp/package.json'))['version'])")"
