@@ -52,8 +52,9 @@ dsh web            # serves the browser UI
 dsh --profile headless "hello"   # one task, prints result, exits
 ```
 
-You need a DeepSeek API key (`export DEEPSEEK_API_KEY=...`, or set it in the
-web UI's Models page).
+Sign in with your DeepSeek account from the web UI (**Settings → Account**) — no
+API key is required. Alternatively, use an API key (`export DEEPSEEK_API_KEY=...`
+or the web UI's Models page) to bill through the API instead.
 
 ## Requirements
 
@@ -215,7 +216,8 @@ dsh web            # 起浏览器界面
 dsh --profile headless "hello"   # 跑一个任务，打印结果后退出
 ```
 
-需要一个DeepSeek API Key（`export DEEPSEEK_API_KEY=...`，或在Web UI的Models页设置）。
+可以直接在 Web UI 里用 DeepSeek 账号登录（**设置 → 账号**），**不需要 API Key**；
+也可以改用 API Key（`export DEEPSEEK_API_KEY=...`，或在 Web UI 的 Models 页设置）。
 
 ### 环境要求
 
@@ -411,7 +413,9 @@ dsh web                          # поднимает интерфейс в бр
 dsh --profile headless "hello"   # одна задача, печатает результат и выходит
 ```
 
-Нужен ключ DeepSeek API (`export DEEPSEEK_API_KEY=...` или через страницу Models в веб-интерфейсе).
+Можно войти под аккаунтом DeepSeek прямо в веб-интерфейсе (**Настройки → Аккаунт**) —
+API-ключ не обязателен. Как альтернатива, используйте API-ключ (`export DEEPSEEK_API_KEY=...`
+или страница Models в веб-интерфейсе).
 
 ### Требования
 
