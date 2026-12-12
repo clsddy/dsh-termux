@@ -63,7 +63,7 @@ web UI's Models page).
 
 ## What the script does
 
-1. Installs `nodejs`, `build-essential`, `clang`, `cmake`, `ninja`, `python`, `libvips`.
+1. Installs `nodejs`, `build-essential`, `clang`, `cmake`, `ninja`, `python`, `libvips`, `ripgrep`.
 2. Patches node-gyp's `create-config-gypi.js` (idempotent).
 3. Installs `@deepseek-ai/dsh` globally with `CFLAGS`/`CXXFLAGS` targeting `android30`.
 4. Builds `sharp` against the system `libvips`.
@@ -86,6 +86,41 @@ DEEPSEEK_API_KEY=sk-... bash install.sh
 ```
 
 ---
+
+### Differences from upstream
+
+This fork keeps an **android-compat layer** in `install.sh`, inside the
+`# ==== android-compat layer (fork-local) ====` block. It consists of six
+idempotent patches, each auditable by its marker: `android-eacces-fsync`,
+`android-link-fallback`, `android-alias-symlink`, `android-fs-local-fallback`,
+`android-session-current-fallback`, `android-rg-path-fallback`.
+
+The patches exist because of three `untrusted_app` platform restrictions on
+Android:
+
+- AOSP sepolicy's `neverallow all_untrusted_apps file_type:file link` bans
+  `link(2)`, so content-addressed object publication, attachment aliases, new
+  files and the session `current` pointer are published without it: `rename`
+  for content-addressed objects, new files and the `current` pointer (new files
+  and the `current` pointer probe the target first, keeping the no-clobber /
+  refuse-to-overwrite semantics), and a relative symlink for aliases, falling
+  back to an exclusive byte copy.
+- `/data/data` and similar ancestor directories are traverse-only, so
+  `open()` + `fsync` returns `EACCES`. Directory fsync now skips `EACCES` only;
+  `EPERM` still raises an error.
+- `@vscode/ripgrep` ships no prebuilt package for android, so `resolveRgPath()`
+  gains a `PATH` fallback (`pkg install ripgrep` is required).
+
+The layer is **fail-closed**: a patch whose anchor no longer matches **aborts
+the install with a message** instead of silently going unpatched. If upstream
+has indeed fixed the issue, set `DSH_TERMUX_ALLOW_MISS=1` to skip explicitly.
+
+Every patched file is backed up as `*.orig.bak` before the change, and
+re-running `install.sh` skips patches that are already in place (idempotent).
+
+Once upstream is fixed, retire the layer by deleting the whole
+`# ==== android-compat layer` block from `install.sh`: the patches are confined
+to one self-contained block and do not affect the main install flow.
 
 ## Fixes since 2026-11-25
 
@@ -185,7 +220,7 @@ dsh --profile headless "hello"   # 跑一个任务，打印结果后退出
 
 ### 脚本做了什么
 
-1. 安装`nodejs`、`build-essential`、`clang`、`cmake`、`ninja`、`python`、`libvips`
+1. 安装`nodejs`、`build-essential`、`clang`、`cmake`、`ninja`、`python`、`libvips`、`ripgrep`
 2. 改node-gyp的`create-config-gypi.js`（幂等）
 3. 用指向`android30`的`CFLAGS`/`CXXFLAGS`全局安装`@deepseek-ai/dsh`
 4. 对着系统`libvips`编译`sharp`
@@ -202,6 +237,22 @@ dsh --profile headless "hello"   # 跑一个任务，打印结果后退出
 ```bash
 DEEPSEEK_API_KEY=sk-... bash install.sh
 ```
+
+### 本 fork 与上游的差异
+
+本仓库在`install.sh`里维护一层**android-compat layer**（`# ==== android-compat layer (fork-local) ====`区段），共6个幂等补丁，全部可按标记审计：`android-eacces-fsync`、`android-link-fallback`、`android-alias-symlink`、`android-fs-local-fallback`、`android-session-current-fallback`、`android-rg-path-fallback`。
+
+打这些补丁，都是因为 Android `untrusted_app` 的三条平台限制：
+
+- AOSP sepolicy 的`neverallow all_untrusted_apps file_type:file link`禁止`link(2)`，所以内容寻址对象发布、附件别名、新建文件、会话 current 指针都得绕开`link(2)`：内容寻址对象、新建文件、current 指针改用`rename`（新建文件/current 指针会先探测目标，保留 no-clobber、拒绝覆盖的语义），附件别名改用相对软链，软链也不可用时才退回独占复制；
+- `/data/data`等祖先目录只可穿越，`open()+fsync`会报`EACCES`，所以目录 fsync 只跳过`EACCES`，`EPERM`仍然报错；
+- `@vscode/ripgrep`没有 android 预编译包，所以`resolveRgPath()`增加了 PATH 兜底（需要`pkg install ripgrep`）。
+
+**fail-closed**：补丁锚点未命中会**中止安装并提示**，不会静默漏补；确属上游已修复时，可以显式设`DSH_TERMUX_ALLOW_MISS=1`跳过。
+
+每个补丁改动前都会把文件备份为`*.orig.bak`；重复运行`install.sh`时已就位的补丁会被幂等跳过。
+
+上游修好后要退役这层补丁，只需删掉`install.sh`里`# ==== android-compat layer`整段即可——补丁都集中在独立区段，不影响安装主流程。
 
 ### 自2026年11月25日起的修复
 
@@ -363,7 +414,7 @@ dsh --profile headless "hello"   # одна задача, печатает ре�
 
 ### Что делает скрипт
 
-1. Ставит `nodejs`, `build-essential`, `clang`, `cmake`, `ninja`, `python`, `libvips`.
+1. Ставит `nodejs`, `build-essential`, `clang`, `cmake`, `ninja`, `python`, `libvips`, `ripgrep`.
 2. Патчит `create-config-gypi.js` в node-gyp (идемпотентно).
 3. Глобально ставит `@deepseek-ai/dsh` с `CFLAGS`/`CXXFLAGS` под `android30`.
 4. Собирает `sharp` под системный `libvips`.
@@ -380,6 +431,22 @@ dsh --profile headless "hello"   # одна задача, печатает ре�
 ```bash
 DEEPSEEK_API_KEY=sk-... bash install.sh
 ```
+
+### Отличия этого форка от апстрима
+
+В этом репозитории в `install.sh` есть слой **android-compat layer** (блок `# ==== android-compat layer (fork-local) ====`): шесть идемпотентных патчей, каждый можно проверить по маркеру: `android-eacces-fsync`, `android-link-fallback`, `android-alias-symlink`, `android-fs-local-fallback`, `android-session-current-fallback`, `android-rg-path-fallback`.
+
+Патчи нужны из-за трёх ограничений платформы Android для `untrusted_app`:
+
+- `neverallow all_untrusted_apps file_type:file link` в sepolicy AOSP запрещает `link(2)`, поэтому объекты с адресацией по содержимому, псевдонимы вложений, новые файлы и указатель `current` сессии публикуются без него: для объектов, новых файлов и `current` используется `rename` (для новых файлов и `current` цель сначала проверяется, чтобы сохранить семантику no-clobber / отказа от перезаписи), для псевдонимов — относительная символьная ссылка, а если и она недоступна, эксклюзивное копирование;
+- к `/data/data` и подобным родительским каталогам можно только проходить насквозь, а `open()+fsync` даёт `EACCES`, поэтому fsync каталога пропускает только `EACCES`, а `EPERM` по-прежнему возвращает ошибку;
+- у `@vscode/ripgrep` нет готовой сборки под android, поэтому в `resolveRgPath()` добавлен запасной путь через `PATH` (нужен `pkg install ripgrep`).
+
+Слой работает **fail-closed**: если якорь патча не совпал, установка **прерывается с сообщением**, а не продолжается молча без патча. Если апстрим всё-таки исправил проблему, можно явно пропустить проверку, задав `DSH_TERMUX_ALLOW_MISS=1`.
+
+Перед каждым патчем файл сохраняется как `*.orig.bak`; при повторном запуске `install.sh` уже применённые патчи идемпотентно пропускаются.
+
+Когда апстрим починят проблему, слой можно вывести из эксплуатации: достаточно удалить из `install.sh` весь блок `# ==== android-compat layer` — патчи сосредоточены в одном отдельном блоке и не влияют на основной ход установки.
 
 ### Исправления с 25 ноября 2026 года
 
