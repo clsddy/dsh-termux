@@ -346,6 +346,38 @@ ok "dsh 命令已就位: $(command -v dsh)"
 D="$PREFIX/lib/node_modules/@deepseek-ai/dsh"
 [ -d "$D" ] || { echo "错误: 安装完成后未找到 $D"; exit 1; }
 
+# ==== android-compat layer (fork-local) ================================== #
+# 本区段的所有补丁只为 Android/Termux 的 untrusted_app 限制服务：
+#   1) AOSP sepolicy neverallow all_untrusted_apps file_type:file link 禁止 link(2)
+#   2) /data/data 等祖先目录只可穿越，open()+fsync 报 EACCES
+#   3) @vscode/ripgrep 没有 android-<arch> 预编译包，PATH 里的 rg 永远不被找到
+# 所有回退都以 EACCES 为门，桌面平台行为不变；上游修好后可整块删除本区段。
+# 标记均为 [a-z0-9-]+，供 check-install.py / doctor 审计与退役。
+COMPAT_PATCHED=0
+COMPAT_MISSED=0
+
+compat_backup() {
+  local f="$1"
+  [ -f "$f.orig.bak" ] || cp -p "$f" "$f.orig.bak"
+}
+
+compat_fail() {
+  fail "补丁未命中：$1"
+  echo "   上游结构可能已变化：请用干净 npm tarball 重新核对锚点并更新 install.sh。"
+  echo "   若上游已自行修复、锚点因此消失，可设 DSH_TERMUX_ALLOW_MISS=1 重跑（显式 SKIP，不静默）。"
+  COMPAT_MISSED=$((COMPAT_MISSED + 1))
+}
+
+compat_done() {
+  if grep -q "$2" "$1"; then
+    ok "已修补 $3"
+    COMPAT_PATCHED=$((COMPAT_PATCHED + 1))
+  else
+    compat_fail "$3（替换后标记仍未出现）"
+  fi
+}
+
+
 # ---- 5.5 link() > rename() 补丁（部分定制ROM全局禁用link()系统调用）---------
 # 症状：会话保存报EACCES: permission denied, link '...session.jsonl.zstd.tmp' >'...'
 # 方案来自upstream discussion #248：把dsh-session-persistence-jsonl与
