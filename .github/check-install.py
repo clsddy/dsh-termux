@@ -33,7 +33,15 @@ for i, block in enumerate(blocks, 1):
     except SyntaxError as exc:
         errors.append(f"embedded python block #{i} does not compile: line {exc.lineno}: {exc.msg}")
 
-# 3. The README step list must reach the same count as install.sh.
+# 3. Every patch_* helper must actually be invoked: a defined-but-never-called patch
+#    is dead code that silently skips its fix (the class of bug this repo exists to avoid).
+functions = set(re.findall(r"^(patch_[a-z0-9_]+)\(\) \{", src, re.M))
+calls = set(re.findall(r"^(patch_[a-z0-9_]+)$", src, re.M))
+missing_calls = sorted(functions - calls)
+if missing_calls:
+    errors.append(f"patch functions defined but never called: {', '.join(missing_calls)}")
+
+# 4. The README step list must reach the same count as install.sh.
 readme = README.read_text(encoding="utf-8")
 # README 含中/俄多语翻译，全文统计编号行会把三语列表和说明性编号都算进去而误报。
 # 只解析英文 "What the script does" 段落下的安装步骤列表。
@@ -42,7 +50,7 @@ doc_steps = len(re.findall(r"^\d+\. ", section.group(1), re.M)) if section else 
 if section and doc_steps != len(steps):
     errors.append(f"README documents {doc_steps} steps, install.sh has {len(steps)}")
 
-# 4. Every patch applied to an installed package must carry a greppable idempotency marker.
+# 5. Every patch applied to an installed package must carry a greppable idempotency marker.
 markers = set(re.findall(r'grep -q "([a-z0-9-]+)" "\$', src))
 if not markers:
     errors.append("no idempotency markers found in install.sh")
@@ -54,4 +62,5 @@ if errors:
     sys.exit(1)
 
 print(f"OK: {len(steps)} steps, {len(blocks)} embedded python block(s), "
-      f"{len(markers)} idempotency marker(s), README lists {doc_steps} steps")
+      f"{len(markers)} idempotency markers, {len(functions)} patch functions all called, "
+      f"README lists {doc_steps} steps")
