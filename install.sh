@@ -14,8 +14,9 @@
 #   - HMR 插件硬要求--expose-internals（dsh 启动包装器）
 #   - node-addon-require-builtin无android-arm64预编译（--expose-internals + JS 垫片）
 #
-# 用法： bash install.sh [--skip-upgrade] [--cn]
+# 用法： bash install.sh [--skip-upgrade] [--cn] [--verify]
 #        --cn            使用 npmmirror 镜像源（大陆内推荐）
+#        --verify        只检查补丁与依赖是否在位，不重新安装（缺补丁 exit 1）
 # 环境： Termux（F-Droid），Android11+，arm64/ armv7
 
 set -euo pipefail
@@ -29,12 +30,14 @@ START_TS="$(date +%s)"
 
 SKIP_UPGRADE=0
 CN_MODE=0
+VERIFY_ONLY=0
 for arg in "$@"; do
   case "$arg" in
     --skip-upgrade) SKIP_UPGRADE=1 ;;
     --cn) CN_MODE=1 ;;
-    -h|--help) sed -n '1,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) echo "未知参数！(´｀;)? : $arg（可用 --skip-upgrade / --cn）"; exit 1 ;;
+    --verify) VERIFY_ONLY=1 ;;
+    -h|--help) sed -n '1,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "未知参数！(´｀;)? : $arg（可用 --skip-upgrade / --cn / --verify）"; exit 1 ;;
   esac
 done
 
@@ -82,6 +85,97 @@ fail() { printf '\033[1;31m  ✗ %s\033[0m\n' "$*"; }
 monitor_pid=""
 mon_seq=0
 DSH_TOTAL=${DSH_TOTAL:-0}
+
+# ---- --verify：只检查补丁与依赖是否在位，不重新安装 -------------------------
+# 覆盖：6 个 android-compat 标记 + materialize 已 rename + rg 可用 + node 版本。
+# 缺任何一项 exit 1；*.orig.bak 只提示，不计失败。不新增 log N/M 步骤。
+VERIFY_FAILURES=0
+verify_marker() {
+  local label="$1" file="$2" marker="$3"
+  if [ ! -f "$D/$file" ]; then
+    fail "$label —— 缺文件 $file"
+    VERIFY_FAILURES=$((VERIFY_FAILURES + 1))
+    return 0
+  fi
+  if grep -q "$marker" "$D/$file"; then
+    ok "$label"
+  else
+    fail "$label —— 标记 $marker 不存在"
+    VERIFY_FAILURES=$((VERIFY_FAILURES + 1))
+  fi
+  return 0
+}
+verify_installation() {
+  local dsh_version node_version major minor
+  printf '\033[1;36m==> dsh-termux verify（只检查，不修改任何文件）\033[0m\n'
+  if [ ! -d "$D" ]; then
+    fail "未找到 dsh 安装目录：$D（请先正常安装一次）"
+    return 1
+  fi
+  dsh_version="$(node -e 'process.stdout.write(require(process.argv[1] + "/package.json").version)' "$D" 2>/dev/null || echo "?")"
+  node_version="$(node -v 2>/dev/null || echo "missing")"
+  printf '  dsh %s · node %s · %s %s\n' "$dsh_version" "$node_version" "$(uname -s)" "$(uname -m)"
+
+  node_version="$(node -p 'process.versions.node' 2>/dev/null || echo "0.0.0")"
+  major="${node_version%%.*}"
+  minor="$(printf '%s' "$node_version" | cut -d. -f2)"
+  if [ "${major:-0}" -gt 22 ] || { [ "${major:-0}" -eq 22 ] && [ "${minor:-0}" -ge 12 ]; }; then
+    ok "node $node_version（>= 22.12）"
+  else
+    fail "node $node_version 需要 >= 22.12"
+    VERIFY_FAILURES=$((VERIFY_FAILURES + 1))
+  fi
+
+  verify_marker "attachment-local · fsync 门控"        "node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js"           "android-eacces-fsync"
+  verify_marker "attachment-local · 对象发布"          "node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js"           "android-link-fallback"
+  verify_marker "attachment-local · 别名发布"          "node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js"           "android-alias-symlink"
+  verify_marker "fs-local · 新建文件"                  "node_modules/@deepseek-ai/dsh-fs-local/lib/index.js"                   "android-fs-local-fallback"
+  verify_marker "session-persistence · current 指针"   "node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js"  "android-session-current-fallback"
+  verify_marker "util-ripgrep · PATH 兜底"             "node_modules/@deepseek-ai/dsh-util-ripgrep/lib/index.js"               "android-rg-path-fallback"
+
+  if grep -q "await rename(tmp, finalPath)" "$D/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js" 2>/dev/null; then
+    ok "session-persistence · materialize 已是 rename"
+  else
+    fail "session-persistence · materialize 仍是 link（Android 上会话首次落盘会失败）"
+    VERIFY_FAILURES=$((VERIFY_FAILURES + 1))
+  fi
+
+  if command -v rg >/dev/null 2>&1; then
+    ok "ripgrep：$(command -v rg)"
+  else
+    fail "ripgrep 不在 PATH（pkg install ripgrep；@vscode/ripgrep 没有 android 包）"
+    VERIFY_FAILURES=$((VERIFY_FAILURES + 1))
+  fi
+
+  local backup missing_backups=0
+  for backup in \
+    "node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js.orig.bak" \
+    "node_modules/@deepseek-ai/dsh-fs-local/lib/index.js.orig.bak" \
+    "node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js.orig.bak" \
+    "node_modules/@deepseek-ai/dsh-util-ripgrep/lib/index.js.orig.bak"; do
+    [ -f "$D/$backup" ] || missing_backups=$((missing_backups + 1))
+  done
+  if [ "$missing_backups" -eq 0 ]; then
+    ok "4 个 *.orig.bak 备份在位"
+  else
+    warn "$missing_backups 个 *.orig.bak 缺失（不影响功能，只影响回滚）"
+  fi
+
+  if [ "$VERIFY_FAILURES" -eq 0 ]; then
+    printf '\033[1;32m==> verify 通过：补丁与依赖全部在位\033[0m\n'
+    return 0
+  fi
+  printf '\033[1;31m==> verify 失败：%d 项不满足（重跑 bash install.sh 可重新打补丁）\033[0m\n' "$VERIFY_FAILURES"
+  return 1
+}
+
+if [ "$VERIFY_ONLY" -eq 1 ]; then
+  D="$PREFIX/lib/node_modules/@deepseek-ai/dsh"
+  if ! verify_installation; then
+    exit 1
+  fi
+  exit 0
+fi
 
 cutc() {
   local s="$1" n="$2"
