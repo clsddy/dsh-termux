@@ -10,6 +10,8 @@
 
 **English** · [中文](#中文) · [Русский](#русский)
 
+> 这是 clsddy 维护的 fork，基于 lilyco-42/dsh-termux。相对上游的差异：在原有 Termux 兼容修复之上，追加了 `require-builtin` 的 JS 垫片、`flock` 的 Android 兜底和 `rename` 导入修复。上游说明见原仓库。
+
 One-command installer for [DeepSeek's `@deepseek-ai/dsh`](https://www.npmjs.com/package/@deepseek-ai/dsh) CLI on **Termux (Android)**, including the runtime patches needed to actually run it.
 
 ## Why this exists
@@ -31,7 +33,7 @@ independent incompatibilities have to be fixed:
 
 ```bash
 pkg install -y git
-git clone https://github.com/lilyco-42/dsh-termux.git
+git clone https://github.com/clsddy/dsh-termux.git
 cd dsh-termux
 bash install.sh
 ```
@@ -39,7 +41,7 @@ bash install.sh
 Or a single command:
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/lilyco-42/dsh-termux/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/clsddy/dsh-termux/main/install.sh)
 ```
 
 ## Verify
@@ -129,8 +131,6 @@ REDMI K100 Pro Max (M098FE), Android 17 / HyperOS OS4.0.5.0.XGNCNXM, kernel 6.12
 
 过氧亚硝基阴离子 (ONOO)
 
-[GitHub](https://github.com/bluesrain) · [dsh-termux](https://github.com/bluesrain/dsh-termux)
-
 ---
 
 ## 中文
@@ -157,7 +157,7 @@ REDMI K100 Pro Max (M098FE), Android 17 / HyperOS OS4.0.5.0.XGNCNXM, kernel 6.12
 
 ```bash
 pkg install -y git
-git clone https://github.com/lilyco-42/dsh-termux.git
+git clone https://github.com/clsddy/dsh-termux.git
 cd dsh-termux
 bash install.sh
 ```
@@ -165,7 +165,7 @@ bash install.sh
 或者一条命令：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/lilyco-42/dsh-termux/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/clsddy/dsh-termux/main/install.sh)
 ```
 
 ### 验证
@@ -309,8 +309,6 @@ root环境：Magisk Alpha 31100（脚本本身无需root）
 
 过氧亚硝基阴离子 (ONOO)
 
-[GitHub](https://github.com/bluesrain) · [dsh-termux](https://github.com/bluesrain/dsh-termux)
-
 ---
 
 ## Русский
@@ -337,7 +335,7 @@ root环境：Magisk Alpha 31100（脚本本身无需root）
 
 ```bash
 pkg install -y git
-git clone https://github.com/lilyco-42/dsh-termux.git
+git clone https://github.com/clsddy/dsh-termux.git
 cd dsh-termux
 bash install.sh
 ```
@@ -345,7 +343,7 @@ bash install.sh
 Или одной командой:
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/lilyco-42/dsh-termux/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/clsddy/dsh-termux/main/install.sh)
 ```
 
 ### Проверка
@@ -430,5 +428,3 @@ REDMI K100 Pro Max (M098FE), Android 17 / HyperOS OS4.0.5.0.XGNCNXM, ядро 6.
 #### Обновил
 
 过氧亚硝基阴离子 (ONOO)
-
-[GitHub](https://github.com/bluesrain) · [dsh-termux](https://github.com/bluesrain/dsh-termux)
