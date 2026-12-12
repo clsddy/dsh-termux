@@ -118,6 +118,10 @@ has indeed fixed the issue, set `DSH_TERMUX_ALLOW_MISS=1` to skip explicitly.
 Every patched file is backed up as `*.orig.bak` before the change, and
 re-running `install.sh` skips patches that are already in place (idempotent).
 
+Run `bash install.sh --verify` to check the layer without reinstalling: it
+validates the six markers, the materialize rename, `rg` on `PATH` and the node
+version, and exits non-zero when a patch is missing.
+
 Once upstream is fixed, retire the layer by deleting the whole
 `# ==== android-compat layer` block from `install.sh`: the patches are confined
 to one self-contained block and do not affect the main install flow.
@@ -311,8 +315,10 @@ internal/modules/esm/resolve
 
 ```sh
 cd dsh-termux
-bash install.sh [--skip-upgrade] [--cn]
+bash install.sh [--skip-upgrade] [--cn] [--verify]
 ```
+
+`--verify` 只做自检（6 个补丁标记 + materialize 已 rename + `rg` + node 版本），不重新安装；缺补丁时 `exit 1`，可直接用于升级后自查。
 
 #### 修复记录（追加）
 
@@ -445,6 +451,8 @@ DEEPSEEK_API_KEY=sk-... bash install.sh
 Слой работает **fail-closed**: если якорь патча не совпал, установка **прерывается с сообщением**, а не продолжается молча без патча. Если апстрим всё-таки исправил проблему, можно явно пропустить проверку, задав `DSH_TERMUX_ALLOW_MISS=1`.
 
 Перед каждым патчем файл сохраняется как `*.orig.bak`; при повторном запуске `install.sh` уже применённые патчи идемпотентно пропускаются.
+
+Проверить слой без переустановки: `bash install.sh --verify` — проверяет шесть маркеров, `rename` в materialize, `rg` в `PATH` и версию node; при отсутствии патча возвращает ненулевой код.
 
 Когда апстрим починят проблему, слой можно вывести из эксплуатации: достаточно удалить из `install.sh` весь блок `# ==== android-compat layer` — патчи сосредоточены в одном отдельном блоке и не влияют на основной ход установки.
 
