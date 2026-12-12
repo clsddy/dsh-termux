@@ -210,8 +210,8 @@ else
   warn "环境为最新状态～(=･ω･=)～已跳过pkg update/upgrade"
 fi
 
-log 2 9 "安装基础工具与编译工具链: git curl cmake clang make python binutils pkg-config libandroid-spawn termux-tools"
-run_monitored "安装编译工具链" pkg install -y git curl cmake clang make python binutils pkg-config libandroid-spawn termux-tools
+log 2 9 "安装基础工具与编译工具链: git curl cmake clang make python binutils pkg-config libandroid-spawn termux-tools ripgrep"
+run_monitored "安装编译工具链" pkg install -y git curl cmake clang make python binutils pkg-config libandroid-spawn termux-tools ripgrep
 
 echo "2. Node.js>=22.12（dsh依赖commander15的硬性要求）(˶ᵔ ᵕ ᵔ˶)"
 if ! command -v node >/dev/null 2>&1; then
